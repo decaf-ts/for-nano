@@ -95,7 +95,7 @@
   "dependencies": {
     "@decaf-ts/decoration": "^0.20.2",
     "@decaf-ts/decorator-validation": "^1.25.0",
-    "@decaf-ts/core": "^0.37.0",
+    "@decaf-ts/core": "^0.37.1",
     "@decaf-ts/db-decorators": "^0.21.0",
     "@decaf-ts/for-couchdb": "^0.19.0",
     "@decaf-ts/injectable-decorators": "^1.22.0",
@@ -104,6 +104,15 @@
     "nano": "^11.0.8"
   },
   "overrides": {
+    "@decaf-ts/core": "$@decaf-ts/core",
+    "@decaf-ts/db-decorators": "$@decaf-ts/db-decorators",
+    "@decaf-ts/decoration": "$@decaf-ts/decoration",
+    "@decaf-ts/decorator-validation": "$@decaf-ts/decorator-validation",
+    "@decaf-ts/injectable-decorators": "$@decaf-ts/injectable-decorators",
+    "@decaf-ts/logging": "$@decaf-ts/logging",
+    "@decaf-ts/transactional-decorators": "$@decaf-ts/transactional-decorators",
+    "@decaf-ts/for-couchdb": "$@decaf-ts/for-couchdb",
+    "@decaf-ts/utils": "$@decaf-ts/utils",
     "open": "^11.0.4",
     "glob": "^14.0.4",
     "minimatch": "^11.0.5",

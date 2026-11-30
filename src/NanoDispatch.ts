@@ -110,6 +110,17 @@ export class NanoDispatch extends Dispatch<
     headers?: any,
     ctxArg?: Context<NanoFlags>
   ) {
+    // The continuous feed can deliver a change that was already in flight when
+    // the last observer left: `Adapter.unObserve()` clears `dispatch.adapter`
+    // synchronously, so late events are ignored instead of dereferencing it.
+    // A caller that already built the context (ctxArg) can still be handled;
+    // `updateObservers` no-ops without an adapter.
+    if (!this.adapter && !ctxArg) {
+      this.log
+        .for(this.changeHandler)
+        .debug(`No adapter observed for dispatch; ignoring change event`);
+      return;
+    }
     const ctx = (ctxArg ||
       this.adapter!.context(
         OperationKeys.UPDATE,
@@ -282,8 +293,10 @@ export class NanoDispatch extends Dispatch<
         this.log.info(`Subscribed to couchdb changes`);
       })
       .catch((e: unknown) => {
-        throw new InternalError(`Failed to subscribe to couchdb changes: ${e}`);
-    });
+        // Never rethrow from a detached promise: that becomes an unhandled
+        // rejection and terminates the process.
+        this.log.error(`Failed to subscribe to couchdb changes: ${e}`);
+      });
   }
 
   private disposeChangeFeed() {
