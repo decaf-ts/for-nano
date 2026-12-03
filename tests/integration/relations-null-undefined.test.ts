@@ -9,6 +9,8 @@ import {
   table,
 } from "@decaf-ts/core";
 import { model, Model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { prop } from "@decaf-ts/decoration";
+import { CouchDBKeys } from "@decaf-ts/for-couchdb";
 
 import { NanoAdapter, NanoRepository } from "../../src";
 import { cleanupNanoTestResources } from "../helpers/nano";
@@ -87,6 +89,9 @@ class NullRelParent extends BaseModel {
   @required()
   name!: string;
 
+  @prop()
+  note?: string;
+
   @oneToOne(
     () => NullRelImage,
     { update: Cascade.CASCADE, delete: Cascade.CASCADE },
@@ -141,6 +146,11 @@ describe("Nano (CouchDB) relation null/undefined semantics", () => {
   afterAll(async () => {
     await cleanupNanoTestResources(setup.resources);
   });
+
+  const rawDoc = async (id: string) => {
+    const db = setup.resources.connection.use(setup.resources.dbName);
+    return db.get(`rel_null_parent${CouchDBKeys.SEPARATOR}${id}`);
+  };
 
   const createWithRelations = async () => {
     const pid = uid("p");
@@ -212,5 +222,39 @@ describe("Nano (CouchDB) relation null/undefined semantics", () => {
     const read = await repo.read(pid);
     expect((read.children ?? []).length).toBe(1);
     expect(`${(read.children ?? [])[0]}`).toBe(extraId);
+  });
+
+  it("oneToOne: null omits the relation property from the stored document", async () => {
+    const { pid } = await createWithRelations();
+
+    await repo.update(parent(pid, { single: null }));
+
+    expect(await rawDoc(pid)).not.toHaveProperty("single");
+  });
+
+  it("manyToOne: null omits the relation property from the stored document", async () => {
+    const { pid } = await createWithRelations();
+
+    await repo.update(parent(pid, { many: null }));
+
+    expect(await rawDoc(pid)).not.toHaveProperty("many");
+  });
+
+  it("oneToMany: null keeps the property as an empty array", async () => {
+    const { pid } = await createWithRelations();
+
+    await repo.update(parent(pid, { children: null }));
+
+    const doc = await rawDoc(pid);
+    expect(doc).toHaveProperty("children");
+    expect(doc.children).toEqual([]);
+  });
+
+  it("regular properties set to null are omitted from the stored document", async () => {
+    const { pid } = await createWithRelations();
+
+    await repo.update(parent(pid, { note: null }));
+
+    expect(await rawDoc(pid)).not.toHaveProperty("note");
   });
 });
