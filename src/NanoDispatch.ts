@@ -51,6 +51,7 @@ export class NanoDispatch extends Dispatch<
 
   private active: boolean = false;
   private changeFeed?: {
+    stop?: () => void;
     cancel?: () => void;
     close?: () => void;
     destroy?: () => void;
@@ -121,12 +122,13 @@ export class NanoDispatch extends Dispatch<
         .debug(`No adapter observed for dispatch; ignoring change event`);
       return;
     }
-    const ctx = (ctxArg ||
-      this.adapter!.context(
+    const ctx =
+      ctxArg ||
+      ((await this.adapter!.context(
         OperationKeys.UPDATE,
         {},
         Model as any
-      )) as Context<NanoFlags>;
+      )) as Context<NanoFlags>);
     const log = ctx.logger.for(this.changeHandler);
     if (error) return log.error(`Error in change request: ${error}`);
     try {
@@ -145,19 +147,18 @@ export class NanoDispatch extends Dispatch<
     if (count > 0) {
       log.debug(`Received ${count} changes. processing...`);
       const changes = response
-        .map((rec, i) => {
-          if (i === count - 1) {
-            if (
-              this.observerLastUpdate ===
-              (rec as DatabaseChangesResponse).last_seq
-            )
-              log.error(
-                `Invalid last update check: ${this.observerLastUpdate} !== ${(rec as DatabaseChangesResponse).last_seq}`
-              );
+        .map((rec) => {
+          if (!rec || typeof rec !== "object") return;
+          const lastSeq = (rec as DatabaseChangesResponse).last_seq;
+          if (lastSeq) {
+            this.observerLastUpdate = lastSeq;
             return;
           }
           const r = rec as DatabaseChangesResultItem;
+          if (!r.id || typeof r.id !== "string") return;
           const [table, id] = r.id.split(CouchDBKeys.SEPARATOR);
+          if (!table || !id) return;
+          if ((r as any).seq) this.observerLastUpdate = (r as any).seq;
           return {
             table: table,
             id: id,
@@ -209,7 +210,6 @@ export class NanoDispatch extends Dispatch<
               [...changes[table][op].ids.values()],
               ctx
             );
-            this.observerLastUpdate = changes[table][op].step;
             log.verbose(`Observer refresh dispatched by ${op} for ${table}`);
             log.debug(`pks: ${Array.from(changes[table][op].ids.values())}`);
           } catch (e: unknown) {
@@ -262,28 +262,32 @@ export class NanoDispatch extends Dispatch<
     async function subscribeToCouch(this: NanoDispatch): Promise<void> {
       if (!this.adapter)
         throw new InternalError(`No adapter/native observed for dispatch`);
-      if (this.active) return;
-      try {
-        const feed = (this.adapter as any).client.changes(
-          {
-            feed: "continuous",
-            include_docs: false,
-            since: this.observerLastUpdate || "now",
-            timeout: this.timeout,
-          },
-          this.changeHandler.bind(this) as any
-        );
-        this.changeFeed = feed;
-      } catch (e: unknown) {
-        if (++this.attemptCounter > 3)
-          return subLog.error(`Failed to subscribe to couchdb changes: ${e}`);
-        subLog.info(
-          `Failed to subscribe to couchdb changes: ${e}. Retrying in 5 seconds...`
-        );
+      const client = (this.adapter as any).client;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const poll = async () => {
         if (!this.active) return;
-        await new Promise((resolve) => setTimeout(resolve, this.timeout));
-        return subscribeToCouch.call(this);
-      }
+        try {
+          const response = await client.changes({
+            since: this.observerLastUpdate || "now",
+            include_docs: false,
+          });
+          this.observerLastUpdate = response?.last_seq || this.observerLastUpdate;
+          if (response?.results?.length) {
+            await this.changeHandler(null, response.results);
+          }
+        } catch (e: unknown) {
+          subLog.error(`Failed to read couchdb changes: ${e}`);
+        }
+        if (!this.active) return;
+        timer = setTimeout(poll, 250);
+        timer.unref?.();
+      };
+      this.changeFeed = {
+        stop: () => {
+          if (timer) clearTimeout(timer);
+        },
+      };
+      void poll();
     }
 
     this.active = true;
@@ -301,6 +305,7 @@ export class NanoDispatch extends Dispatch<
 
   private disposeChangeFeed() {
     if (!this.changeFeed) return;
+    this.changeFeed.stop?.();
     this.changeFeed.cancel?.();
     this.changeFeed.close?.();
     this.changeFeed.destroy?.();
