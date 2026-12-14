@@ -42,10 +42,10 @@ describe("NanoDispatch", () => {
     (d as any).adapter = { client: { changes: jest.fn() } };
     await (d as any).initialize();
     expect((d as any).active).toBe(true);
-    // Due to current implementation, subscribe function returns early when active=true
+    // The dispatch now polls the CouchDB changes endpoint.
     expect(
       ((d as any).adapter.client.changes as jest.Mock).mock.calls.length
-    ).toBe(0);
+    ).toBe(1);
   });
   test("changeHandler parses string feed, groups ops and updates last step", async () => {
     const d = new TestDispatch();
@@ -88,8 +88,8 @@ describe("NanoDispatch", () => {
     expect(hasUsers).toBe(true);
     expect(hasOrdersDelete).toBe(true);
 
-    // observerLastUpdate should be set to a processed step (last per loop)
-    expect(["2-b", "7-z"]).toContain((d as any).observerLastUpdate);
+    // observerLastUpdate should be the feed's last_seq, used for the next poll.
+    expect((d as any).observerLastUpdate).toBe(last_seq);
   });
 
   test("changeHandler returns early on error and on parse failure", async () => {
