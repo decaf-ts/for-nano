@@ -95,7 +95,7 @@
   "dependencies": {
     "@decaf-ts/decoration": "^1.0.0",
     "@decaf-ts/decorator-validation": "^1.26.1",
-    "@decaf-ts/core": "^1.0.0",
+    "@decaf-ts/core": "^1.1.1",
     "@decaf-ts/db-decorators": "^1.0.0",
     "@decaf-ts/for-couchdb": "^1.0.0",
     "@decaf-ts/injectable-decorators": "^1.23.0",
