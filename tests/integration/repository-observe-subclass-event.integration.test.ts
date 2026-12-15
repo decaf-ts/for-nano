@@ -91,4 +91,33 @@ describe("Repository.observe subclass events (Nano)", () => {
     expect(uiMock).toHaveBeenCalled();
     expect(uiMock.mock.calls[0][1]).toBe(OperationKeys.CREATE);
   });
+
+  it("notifies the observer when a remote event identifies the model by name", async () => {
+    const uiRepo = new NanoRepository(adapter, TokenModel, true);
+    const uiMock = jest.fn();
+    const uiObserver = { refresh: uiMock };
+    uiRepo.observe(uiObserver);
+
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    await adapter.updateObservers(Token.name, OperationKeys.CREATE, 1, ctx);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(uiMock).toHaveBeenCalled();
+    expect(uiMock.mock.calls[0][1]).toBe(OperationKeys.CREATE);
+    uiRepo.unObserve(uiObserver);
+  });
+
+  it("matches event filters by table name and by model name", async () => {
+    const uiRepo = new NanoRepository(adapter, TokenModel, true);
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    const filter = uiRepo.filters.onlyOnCreate;
+
+    expect(
+      filter("tst_observer_subclass_token", OperationKeys.CREATE, 1, ctx)
+    ).toBe(true);
+    expect(filter(Token.name, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter(Token, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter("unrelated", OperationKeys.CREATE, 1, ctx)).toBe(false);
+    expect(filter(Token.name, OperationKeys.UPDATE, 1, ctx)).toBe(false);
+  });
 });
