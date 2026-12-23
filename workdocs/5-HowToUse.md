@@ -1,33 +1,58 @@
 ### How to Use
 
-This guide shows practical, non-duplicated examples for all public APIs in @decaf-ts/for-nano using the repository pattern. The adapter class is not meant to be accessed directly; instead, always obtain a repository with Repository.forModel(Model).
+This guide shows practical examples for the public API of `@decaf-ts/for-nano` using the repository pattern.
 
 Prerequisites:
-- CouchDB server reachable from your app.
-- Install the package: npm i @decaf-ts/for-nano @decaf-ts/for-couchdb @decaf-ts/core @decaf-ts/db-decorators @decaf-ts/decorator-validation nano
-- Importing from @decaf-ts/for-nano registers the Nano backend with the core Repository system.
+
+- A reachable CouchDB server.
+- Install: `npm i @decaf-ts/for-nano @decaf-ts/for-couchdb @decaf-ts/core @decaf-ts/db-decorators @decaf-ts/decorator-validation @decaf-ts/decoration nano`
+- Importing from `@decaf-ts/for-nano` runs `NanoAdapter.decoration()` and registers the `nano` flavour.
 
 ---
 
-0) Define a model and get a repository
+## 0) Configure and initialize the NanoAdapter
 
-Description: Declare a model with table/primary-key decorators and get a Nano-powered repository for it. The flavour is auto-wired by importing @decaf-ts/for-nano.
+`NanoConfig` requires `couchUser`, `couchPassword`, `host`, `protocol`, and `dbName`.
 
 ```ts
-import {
-  BaseModel,
-  Repository,
-  pk,
-  uses,
-} from "@decaf-ts/core";
-import { model, Model, ModelArg, required } from "@decaf-ts/decorator-validation";
-import type { NanoRepository } from "@decaf-ts/for-nano";
+import { NanoAdapter } from "@decaf-ts/for-nano";
 
-@uses("nano")
+const adapter = new NanoAdapter({
+  couchUser: "admin",
+  couchPassword: "secret",
+  host: "localhost:5984",
+  protocol: "http",
+  dbName: "app_db",
+});
+
+await adapter.initialize(); // creates indexes for models registered for this adapter
+```
+
+Optionally create the database and user through the static administration helpers before constructing the adapter:
+
+```ts
+import { NanoAdapter } from "@decaf-ts/for-nano";
+
+const admin = NanoAdapter.connect("admin", "secret", "localhost:5984", "http");
+await NanoAdapter.createDatabase(admin, "app_db");
+await NanoAdapter.createUser(admin, "app_db", "app_user", "app_pass");
+NanoAdapter.closeConnection(admin);
+```
+
+## 1) Define a model and resolve its repository
+
+```ts
+import { BaseModel, pk, table, Repository } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import { model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { NanoFlavour, NanoRepository } from "@decaf-ts/for-nano";
+
+@uses(NanoFlavour)
+@table("app_users")
 @model()
-class UserModel extends BaseModel implements Model {
-  @pk({ type: "String" })
-  id!: string; // primary key
+class UserModel extends BaseModel {
+  @pk({ type: "String", generated: false })
+  id!: string;
 
   @required()
   name!: string;
@@ -37,38 +62,39 @@ class UserModel extends BaseModel implements Model {
   }
 }
 
-const repo: NanoRepository<UserModel> = Repository.forModel<UserModel, NanoRepository<UserModel>>(UserModel);
+const repo = Repository.forModel(UserModel) as NanoRepository<UserModel>;
+// Equivalently: const repo = new NanoRepository(adapter, UserModel);
 ```
 
-1) Flags with user context
+## 2) Flags with user context
 
-Description: Pass NanoFlags in repository calls; the user info is propagated to operations by the adapter under the hood.
+`NanoFlags` requires a `user` object; the adapter supplies `user.name` from `couchUser` by default.
 
 ```ts
 import type { NanoFlags } from "@decaf-ts/for-nano";
 
 const flags: NanoFlags = {
   user: { name: "tester", roles: ["writer"] },
-};
+} as NanoFlags;
 ```
 
-2) CRUD: create and read a single document
+Pass flags to repository calls when you need to override context, for example `repo.override(flags).create(model)`.
 
-Description: Insert a document and read it back. CouchDB revisions are stored in PersistenceKeys.METADATA transparently.
+## 3) CRUD: create and read
+
+CouchDB revisions are stored in `PersistenceKeys.METADATA` transparently.
 
 ```ts
 import { PersistenceKeys } from "@decaf-ts/core";
 
 const created = await repo.create(new UserModel({ id: "user:1", name: "Ada" }));
-// created[PersistenceKeys.METADATA] contains the new revision string, e.g., "1-a"
+// (created as any)[PersistenceKeys.METADATA] contains the revision string, e.g. "1-a"
 
 const loaded = await repo.read("user:1");
 console.log(loaded.name);
 ```
 
-3) Bulk create and bulk read
-
-Description: Insert multiple documents and then fetch them by IDs. Bulk operations aggregate errors.
+## 4) Bulk create and bulk read
 
 ```ts
 const users = [
@@ -76,61 +102,50 @@ const users = [
   new UserModel({ id: "user:3", name: "Grace" }),
 ];
 const createdMany = await repo.createAll(users);
-
 const fetchedMany = await repo.readAll(["user:2", "user:3"]);
 ```
 
-4) Update and updateAll
+Bulk operations aggregate errors: a mixed success/failure response is surfaced as an `InternalError` describing failing items.
 
-Description: Update requires the previous revision in metadata. The new revision is written back into metadata.
+## 5) Update and updateAll
+
+Updates need the current revision in metadata; the new revision is written back into metadata.
 
 ```ts
 let u = await repo.read("user:1");
-// ... mutate
 u.name = "Ada Lovelace";
-// u already has PersistenceKeys.METADATA from read()
 u = await repo.update(u);
 
-// Bulk update requires each model to carry its matching metadata
 const u2 = await repo.read("user:2");
 const u3 = await repo.read("user:3");
 const updatedMany = await repo.updateAll([u2, u3]);
 ```
 
-5) Delete and deleteAll
-
-Description: Delete a single document, or delete in bulk by IDs.
+## 6) Delete and deleteAll
 
 ```ts
 const deleted = await repo.delete("user:3");
-
 const deletedMany = await repo.deleteAll(["user:1", "user:2"]);
 ```
 
-6) Query with selectors (instead of raw Mango)
-
-Description: Use the Repository query API to filter and project results.
+## 7) Query with selectors
 
 ```ts
 import { Condition, OrderDirection } from "@decaf-ts/core";
 
-// Select all as full UserModel objects
 const all = await repo.select().execute();
-
-// Select only specific attributes
 const projected = await repo.select(["name"]).execute();
 
-// Conditional queries
 const nameEq = Condition.attribute<UserModel>("name").eq("Ada Lovelace");
 const named = await repo.select().where(nameEq).execute();
 
-// Ordering (requires proper indexes configured for CouchDB)
+// Ordering requires a matching CouchDB index (declare @index() or call adapter.initialize())
 const ordered = await repo.select().orderBy(["name", OrderDirection.ASC]).execute();
 ```
 
-7) Observe changes via repository
+## 8) Observe changes
 
-Description: Subscribe to CREATE/UPDATE/DELETE events using the Observer interface. The repository wires Nano’s change feed internally.
+Subscribing to a repository wires the adapter's `NanoDispatch` change feed internally.
 
 ```ts
 import type { Observer } from "@decaf-ts/core";
@@ -144,62 +159,58 @@ const observer: Observer = {
   },
 };
 
-await repo.observe(observer);
+repo.observe(observer);
 // ... later
-await repo.unObserve(observer);
+repo.unObserve(observer);
 ```
 
-8) Choose the backend via NanoFlavour
-
-Description: Use NanoFlavour as an identifier in multi-backend setups.
+## 9) Flavour and repository typing
 
 ```ts
-import { NanoFlavour } from "@decaf-ts/for-nano";
+import { NanoFlavour, VERSION } from "@decaf-ts/for-nano";
+
 console.log(NanoFlavour); // "nano"
-```
-
-9) Use NanoRepository typing
-
-Description: Bind your model type to a repository powered by the Nano backend.
-
-```ts
-import type { NanoRepository } from "@decaf-ts/for-nano";
-import type { Model } from "@decaf-ts/decorator-validation";
-
-class MyModel implements Model {
-  _id!: string;
-}
-
-let myRepo!: NanoRepository<MyModel>;
-```
-
-10) Access package VERSION
-
-Description: Read the module’s version string if you need it for diagnostics.
-
-```ts
-import { VERSION } from "@decaf-ts/for-nano";
 console.log("for-nano version:", VERSION);
 ```
 
-Advanced (optional): Administration helpers
+## 10) createdBy/updatedBy handling
 
-Description: If you must manage CouchDB resources, @decaf-ts/for-nano exports static helpers on NanoAdapter (no direct instantiation required). These are not part of the Repository API.
+Importing `@decaf-ts/for-nano` registers the Nano-flavour decoration: fields decorated with `createdBy`/`updatedBy` are populated from `context.get("user")` (using `user.name` when an object is supplied). If no user is present in context, the handler throws `UnsupportedError`.
+
+```ts
+import { BaseModel, createdBy, pk, updatedBy } from "@decaf-ts/core";
+import { model } from "@decaf-ts/decorator-validation";
+
+class AuditModel extends BaseModel {
+  @pk({ type: "String", generated: false })
+  id!: string;
+
+  @createdBy()
+  createdBy!: string;
+
+  @updatedBy()
+  updatedBy!: string;
+}
+```
+
+## 11) Administration helpers
+
+Static helpers on `NanoAdapter` manage server resources. They are intended for setup scripts, tests, and environment bootstrap, not request handlers.
 
 ```ts
 import { NanoAdapter } from "@decaf-ts/for-nano";
 
-// Build a Nano (CouchDB) connection
-const url = NanoAdapter.connect("admin", "secret", "localhost:5984", "http");
-
-// Ensure a database exists / manage users
-await NanoAdapter.createDatabase(url, "mydb");
-// ... createUser/deleteUser, deleteDatabase, etc.
+const con = NanoAdapter.connect("admin", "secret", "localhost:5984", "http");
+await NanoAdapter.createDatabase(con, "app_db");
+await NanoAdapter.createUser(con, "app_db", "app_user", "app_pass");
+await NanoAdapter.deleteUser(con, "app_db", "app_user");
+await NanoAdapter.deleteDatabase(con, "app_db");
+NanoAdapter.closeConnection(con);
 ```
 
 ## Task Engine guardrails for migration orchestration
 
-Migration command runners and the integration tests rely on a dedicated `RamAdapter` task engine that never shares an alias with the adapters being migrated. `MigrationService.migrateAdapters` enforces this guardrail by comparing every adapter alias and rejecting runs where the task engine would also be a migration target. Keep your task engine adapter isolated (for example `new RamAdapter({}, "decaf-cli-task-engine")`) and set `concurrency: 1` so version steps stay sequential.
+Migration runners and integration tests use a dedicated `RamAdapter` task engine whose alias never overlaps the adapters being migrated. `MigrationService.migrateAdapters` enforces this by rejecting runs where the task engine adapter alias is also a migration target. Keep the task engine isolated (for example `new RamAdapter({}, "decaf-cli-task-engine")`) and use `concurrency: 1` so version steps stay sequential.
 
 ```ts
 import { RamAdapter } from "@decaf-ts/core/ram";
@@ -215,94 +226,81 @@ await taskService.boot({
 });
 ```
 
-Reserve `leaseMs` for longer-running migrations, tune `pollMsBusy`/`pollMsIdle`, and attach a `TaskEventBus` if you want progress logs in the CLI output. `taskService.track(taskId)` can then stream the same progress/log events that the integration tests already observe.
+Reserve `leaseMs` for longer-running migrations, tune `pollMsBusy`/`pollMsIdle`, and attach a `TaskEventBus` if you want progress logs in CLI output. `taskService.track(taskId)` streams the same progress/log events the integration tests observe.
 
-## Migration lifecycle and @migration semantics for Nano
+## Migration lifecycle and @migration semantics
 
-`@migration` metadata controls ordering and flavour targeting:
+`@migration` supports positional and options-object overloads. The options object form is:
 
 ```ts
+import { AbsMigration, migration } from "@decaf-ts/core";
+import { NanoAdapter } from "@decaf-ts/for-nano";
+
 @migration("1.1.0-add-category-field", {
   precedence: "1.1.0",
   flavour: "nano",
   rules: [
-    async (_, adapter) => Boolean(await adapter.exists("for_nano_migration_products")),
+    // rules receive (queryRunner, adapter, ctx); return false to skip the migration
+    async (_qr, adapter) => {
+      try {
+        await adapter.client.get("for_nano_migration_products__p-1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
   ],
 })
-class AddCategoryMigration extends AbsMigration<NanoAdapter> { ... }
-```
-
-- `reference`: the canonical label (usually the semver string) used for logging, precedence tokens, and version normalization.
-- `precedence`: a constructor, reference string, or object pointing to another migration to force ordering when version/flavour collide.
-- `flavour`: limits execution to the Nano flavour (the for-nano tests only execute Nano-scoped migrations).
-- `rules`: async predicates `(qr, adapter, ctx)` that gate execution; a `false` result skips the migration without failing the run.
-
-`MigrationService` also expects handlers for `retrieveLastVersion` and `setCurrentVersion`. These functions are invoked per flavour so you can persist the head (e.g., in a `VersionRepo`). During the live integration test we initialize the version map at `"1.0.0"` and let `setCurrentVersion` advance it to the target version once the required property addition/backfill completes.
-
-Use `MigrationService.migrateAdapters([nanoAdapter], { toVersion: "2.0.0", handlers: {...}, taskMode: true, taskService })` once your `NanoAdapter` is initialized. `taskMode: true` queues one `CompositeTask` per version and calls `setCurrentVersion` immediately after each task resolves, which keeps the persistent version marker aligned with the latest fully applied hop. Normal mode updates the version only after the whole batch finishes.
-
-`MigrationService.retry(taskId)` rewrites the failed `TaskModel` to `PENDING`, clears `error`, `leaseOwner`, and timestamps, and re-enqueues the same version so the CLI can resume from the failing point. Because the version marker wasn't advanced for the failed task, rerunning the CLI with the same `toVersion` continues at the correct semantic boundary. Our tests ensure that every migration adds a required property/column and fills existing documents with the default value before the next version runs.
-
-
-
-
-## Live migration workflow
-
-Migration integration suites run against live CouchDB instances. `for-nano` tests are intentionally limited to `RamAdapter` + `NanoAdapter` so they stay independent of SQL modules. That means:
-
-- Every migration must add a new required property/column and backfill every existing document with the default value before continuing.
-- Use `MigrationService.migrateAdapters([nanoAdapter], config)` with flavour-scoped handlers so the last executed version is persisted independently per adapter.
-- If you turn on `taskMode`, boot a separate `RamAdapter` (alias distinct from the ones being migrated) before you create the `TaskService`. The migration guard throws if the task engine adapter alias is also a migration target.
-
-```ts
-@migration("1.1.0-add-isActive", {
-  precedence: "1.1.0",
-  flavour: "nano",
-})
-export class AddIsActiveMigration implements Migration<any, NanoAdapter> {
-  async up(_, adapter) {
-    const repo = new Repository(adapter, UserModel);
-    const users = await repo.select().execute();
-    await Promise.all(
-      users.map((user) => repo.update({ ...user, isActive: true }))
-    );
+class AddCategoryMigration extends AbsMigration<NanoAdapter> {
+  protected getQueryRunner(conn: any): any {
+    return conn;
+  }
+  async up(): Promise<void> {}
+  async down(): Promise<void> {}
+  async migrate(): Promise<void> {
+    // read documents and backfill the new required property
   }
 }
 ```
 
+- `reference`: the canonical label (usually the semver string) used for logging, precedence tokens, and version normalization.
+- `precedence`: a constructor, reference string, or object pointing to another migration to force ordering; omit it for a non-versioned migration invoked by reference.
+- `flavour`: limits execution to the Nano flavour.
+- `rules`: async predicates `(qr, adapter, ctx)` that gate execution; a `false` result skips the migration without failing the run.
+
+`MigrationService` expects per-flavour `retrieveLastVersion` and `setCurrentVersion` handlers. `taskMode: true` queues one `CompositeTask` per version and calls `setCurrentVersion` immediately after each version resolves; inline runs update the version only after the batch completes.
+
 ```ts
-const migrationService = await MigrationService.migrateAdapters(
-  [nanoAdapter],
-  {
-    toVersion: "1.1.0",
-    flavours: ["nano"],
-    taskMode: true,
-    taskService,
-    handlers: {
-      nano: {
-        retrieveLastVersion: async (adapter) =>
-          (await versionRepo(adapter).read("nano"))?.version,
-        setCurrentVersion: async (version, adapter) =>
-          await versionRepo(adapter).upsert("nano", { version }),
+import { MigrationService } from "@decaf-ts/core";
+
+const migrationService = await MigrationService.migrateAdapters([adapter], {
+  toVersion: "1.1.0",
+  flavours: ["nano"],
+  taskMode: true,
+  taskService,
+  handlers: {
+    nano: {
+      retrieveLastVersion: async () => versions.nano,
+      setCurrentVersion: async (version) => {
+        versions.nano = version;
       },
     },
-  }
-);
+  },
+});
 await migrationService.track();
 ```
 
-`MigrationService` starts by calling the flavour-specific `retrieveLastVersion` handler so it knows which version the database already holds, then filters decorated migrations whose normalized versions are strictly greater than `currentVersion` and less than or equal to `toVersion`. `setCurrentVersion` is invoked after every successfully completed version: inline runs update once at the very end, while task mode updates immediately after each tracked `CompositeTask`. This guarantees the recorded `currentVersion` always equals the last fully finished hop, so rerunning the command will skip completed versions and replay only the pending ones. When a task fails, call `MigrationService.retry(taskId)` (optionally `taskService.track(id)` to observe progress) to reset the `TaskModel` to `PENDING`, clear its error/lease metadata, and let the TaskEngine reclaim the same version without revisiting already finished steps.
+Failed versions leave the recorded version unchanged. `MigrationService.retry(taskId)` resets the failed `TaskModel` to `PENDING`, clears error/lease metadata, and re-enqueues the same version so a rerun continues at the correct semantic boundary. Integration suites use a schema change (new required property) plus data backfill in each version.
 
-The `@migration` decorator handles ordering and targeting. The key arguments are:
+## FAQ / Known Issues
 
-- `reference`: the name/semver label used in logs and dependency graphs.
-- `precedence`: optional hint (a constructor, string, or object) that the sorter uses when two migrations share the same version and flavour.
-- `flavour`: restricts the migration to one adapter flavour (`"nano"`, `"type-orm"`, etc.). Omit it for generic migrations or to let `includeGenericInTaskMode` decide when to run.
-- `rules`: async predicates that gate execution (`(qr, adapter, ctx) => Promise<boolean>`). When a rule returns `false` the migration is skipped without error.
-
-The CLI migrations guard enforces that the `TaskEngine` runs on a separate `RamAdapter` alias that is never one of the migrating adapters, keeping persistence targets isolated and preventing lease conflicts.
-
-Use `MigrationRule`s (the `rules` array in `@migration`) to gate execution based on adapter state. Keep every migration focused on one version jump so the live suites can always rerun and verify the required schema change and backfill.
+- **`NanoConfig` fields:** required fields are `couchUser`, `couchPassword`, `host`, `protocol`, and `dbName` (not `user`/`password`).
+- **`@uses("nano")` vs flavour constant:** both work; `NanoFlavour` equals `"nano"` and `uses` is imported from `@decaf-ts/decoration`.
+- **Why can't my model use `@pk({ type: String })` with a string value?** CouchDB document ids are strings; use `"String"` (or `String`) and `generated: false` when you provide ids yourself.
+- **`createdBy`/`updatedBy` throw `UnsupportedError`:** the context has no `user`. Construct the adapter with `couchUser` or pass `flags: { user: { name: "..." } }`.
+- **Bulk failure messages:** `createAll`/`updateAll`/`deleteAll` aggregate failures into an `InternalError`; inspect its message for the failing ids/statuses.
+- **No dedicated `NanoSequence`:** `adapter.Sequence(...)` uses core's repository-backed sequence implementation.
+- **Task engine alias collision:** keep the task engine on a `RamAdapter` alias that is not among the migrating adapters; `MigrationService.migrateAdapters` throws otherwise.
 
 ## Coding Principles
 
