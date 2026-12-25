@@ -32,7 +32,7 @@ describeMethodQueryBuilder("Nano MethodQueryBuilder Decorator", () => {
       protocol: "http",
     });
 
-    userRepo = getRepo(adapter);
+    userRepo = await getRepo(adapter);
     await userRepo.init();
   });
 

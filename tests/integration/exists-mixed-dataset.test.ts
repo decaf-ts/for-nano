@@ -59,7 +59,7 @@ describeExists("EXISTS select returns the full list (mixed dataset)", () => {
       dbName: resources.dbName,
       protocol: "http",
     });
-    adapter["index"](ExistsMixedModel);
+    await adapter["index"](ExistsMixedModel);
 
     repo = Repository.forModel<ExistsMixedModel, NanoRepository<ExistsMixedModel>>(
       ExistsMixedModel

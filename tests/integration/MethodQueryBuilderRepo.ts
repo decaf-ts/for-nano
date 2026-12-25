@@ -278,8 +278,8 @@ export class MethodQueryBuilderRepo extends Repository<TestUserModel, any> {
   }
 }
 
-export function getRepo(setAdapter: AnyAdapter) {
+export async function getRepo(setAdapter: AnyAdapter) {
   adapter = setAdapter;
-  adapter["index"](TestUserModel);
+  await adapter["index"](TestUserModel);
   return new MethodQueryBuilderRepo();
 }

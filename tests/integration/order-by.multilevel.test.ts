@@ -53,14 +53,7 @@ describe("NanoAdapter multi-level sorting", () => {
     resources = setup.resources;
     adapter = setup.adapter;
 
-    console.log(
-      "model indexes",
-      JSON.stringify(Model.indexes(LeaderboardEntry), null, 2)
-    );
-
     // Ensure the composite index exists before querying
-    const dbClient = (adapter as any).client;
-    const createIndexSpy = jest.spyOn(dbClient, "createIndex");
     try {
       await (
         adapter as unknown as {
@@ -70,28 +63,6 @@ describe("NanoAdapter multi-level sorting", () => {
     } catch (error) {
       if (!(error instanceof ConflictError)) throw error;
     }
-
-    console.log(
-      "created indexes",
-      createIndexSpy.mock.calls.map(([definition]) => definition)
-    );
-
-    console.log(
-      "db index dump",
-      JSON.stringify((await dbClient.get("_index")).indexes, null, 2)
-    );
-
-    console.log(
-      "index fields detail",
-      createIndexSpy.mock.calls.map(([definition]) =>
-        JSON.stringify(definition?.index?.fields)
-      )
-    );
-
-    console.log(
-      "db index dump",
-      JSON.stringify((await dbClient.get("_index")).indexes, null, 2)
-    );
 
     repo = nanoRepository(LeaderboardEntry);
 
