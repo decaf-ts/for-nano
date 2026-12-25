@@ -8,7 +8,7 @@ Core elements and their intents:
   - Bridges decaf-ts Repository operations with Nano’s DocumentScope API.
   - Implements repository-friendly CRUD: create, read, update, delete, plus bulk variants (createAll, readAll, updateAll, deleteAll).
   - Preserves and manages CouchDB revision metadata transparently via PersistenceKeys.METADATA and CouchDBKeys.REV.
-  - Provides raw Mango query capability (raw) and index management (index).
+  - Provides raw Mango query capability (raw) and index management (index). `index()` skips indexes that already exist (an `"existing"` result, HTTP 409, or conflict/exists errors) instead of throwing `ConflictError`, logs each failing index or view and continues with the remaining declarations, and rejects duplicate generated fields with `IndexError`. `raw()` waits for pending index creation to settle before running `find()` and logs server warnings once per redacted query shape with an actionable `@index`/`use_index` hint. Dedup keys use redacted selector shapes (literal leaves replaced by type tags such as `<string>` and `<number>`, never the selector values) and are retained in a bounded `BoundedWarningDedupSet` (`MAX_WARNING_DEDUP_KEYS = 1000`, oldest-key eviction), so a shape can warn again once 1000 other distinct shapes evict it.
   - Offers connection and administration helpers: connect, createDatabase, deleteDatabase, createUser, deleteUser.
   - Exposes the internal Dispatch() hook that constructs a NanoDispatch for change feed observation.
   - Normalizes operation flags via flags(), ensuring user context is propagated from NanoFlags to the underlying operations.

@@ -25,8 +25,10 @@ const adapter = new NanoAdapter({
   dbName: "app_db",
 });
 
-await adapter.initialize(); // creates indexes for models registered for this adapter
+await adapter.initialize(); // creates indexes for flavour, alias, and repository-registered models
 ```
+
+Repositories register their models with the adapter automatically, and `initialize()` indexes the union of those registered models with models registered for the adapter's flavour and alias. Index creation is idempotent and coalesced per model: existing indexes are skipped, per-model failures are logged without rejecting initialization, and `raw()` waits for pending index work to settle before running a query. The inherited CouchDB index planner only attaches CouchDB-valid candidates: every index field must be selector-constrained, fields before the first sort field must be strict equality (not `$in`), sort fields must be contiguous, and trailing fields must be constrained. A server warning from CouchDB is logged once per redacted query shape (literal selector values replaced by type tags such as `<string>` and `<number>`, so values are never logged) with a hint to declare a matching `@index` or set `use_index`. Dedup uses a bounded `BoundedWarningDedupSet` capped at `MAX_WARNING_DEDUP_KEYS = 1000` entries with oldest-key eviction, so a shape may log again after 1000 other distinct shapes evict it.
 
 Optionally create the database and user through the static administration helpers before constructing the adapter:
 

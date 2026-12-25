@@ -163,6 +163,7 @@ describe("TaskModel and TaskEventModel repositories", () => {
     const task = await taskRepo.create(
       buildTask({ classification: "event-task" })
     );
+    expect(task.id).toBeDefined();
     const eventsToCreate = [
       new TaskEventModel({
         taskId: task.id,
@@ -216,5 +217,81 @@ describe("TaskModel and TaskEventModel repositories", () => {
     await expect(eventRepo.read(primaryEvent.id)).rejects.toThrow(
       NotFoundError
     );
+  });
+
+  it("finds mixed alphanumeric prefixes ending in 9 with startsWith", async () => {
+    const prefix = "5f5c8e69-325e-4d04-b83b-afe6d0d8eb79";
+    const neighbor = "5f5c8e69-325e-4d04-b83b-afe6d0d8eb7a";
+    const exactEvent = await eventRepo.create(
+      new TaskEventModel({
+        taskId: prefix,
+        classification: TaskEventType.STATUS,
+        payload: { detail: "exact" },
+      })
+    );
+    const extendedEvent = await eventRepo.create(
+      new TaskEventModel({
+        taskId: `${prefix}-suffix`,
+        classification: TaskEventType.PROGRESS,
+        payload: { detail: "extended" },
+      })
+    );
+    const neighborEvent = await eventRepo.create(
+      new TaskEventModel({
+        taskId: neighbor,
+        classification: TaskEventType.PROGRESS,
+        payload: { detail: "neighbor" },
+      })
+    );
+
+    const found = await eventRepo.find(prefix, OrderDirection.DSC);
+    const foundIds = found.map((evt) => evt.id);
+    expect(foundIds).toContain(exactEvent.id);
+    expect(foundIds).toContain(extendedEvent.id);
+    expect(foundIds).not.toContain(neighborEvent.id);
+    expect(found.every((evt) => evt.taskId.startsWith(prefix))).toBe(true);
+  });
+
+  it("exposes task model and task event query paths without CouchDB find warnings", async () => {
+    const client = (adapter as any).client;
+    const originalFind = client.find.bind(client);
+    const findWarnings: string[] = [];
+    const findSpy = jest
+      .spyOn(client, "find")
+      .mockImplementation(async (query: any) => {
+        const response = await originalFind(query);
+        if (response?.warning) findWarnings.push(String(response.warning));
+        return response;
+      });
+    try {
+      const task = await taskRepo.create(
+        buildTask({ classification: "warning-matrix-task" })
+      );
+      await eventRepo.create(
+        new TaskEventModel({
+          taskId: task.id,
+          classification: TaskEventType.STATUS,
+          payload: { status: TaskStatus.PENDING },
+        })
+      );
+      const found = await taskRepo.findBy(
+        "classification",
+        "warning-matrix-task"
+      );
+      expect(found.some((t) => t.id === task.id)).toBe(true);
+      await taskRepo.paginateBy("createdAt", OrderDirection.ASC, {
+        offset: 0,
+        limit: 5,
+      });
+      const events = await eventRepo.findBy("taskId", task.id);
+      expect(events.length).toBeGreaterThan(0);
+      await eventRepo.paginateBy("ts", OrderDirection.DSC, {
+        offset: 0,
+        limit: 5,
+      });
+      expect(findWarnings).toEqual([]);
+    } finally {
+      findSpy.mockRestore();
+    }
   });
 });

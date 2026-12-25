@@ -1,5 +1,4 @@
 import {
-  ConflictError,
   InternalError,
   onCreate,
   onCreateUpdate,
@@ -7,19 +6,22 @@ import {
   PrimaryKeyType,
 } from "@decaf-ts/db-decorators";
 import {
+  BoundedWarningDedupSet,
   CouchDBAdapter,
   CouchDBKeys,
   CreateIndexRequest,
+  MAX_WARNING_DEDUP_KEYS,
+  buildRedactedMangoWarningDetails,
   generateIndexes,
   generateViews,
   MangoQuery,
   MangoResponse,
   ViewResponse,
+  safeJsonStringify,
   wrapDocumentScope,
 } from "@decaf-ts/for-couchdb";
 import Nano, {
   DocumentBulkResponse,
-  DocumentGetResponse,
   DocumentInsertResponse,
   DocumentScope,
   MaybeDocument,
@@ -152,6 +154,10 @@ export class NanoAdapter extends CouchDBAdapter<
   DocumentScope<any>,
   Context<NanoFlags>
 > {
+  private readonly _loggedWarnings = new BoundedWarningDedupSet(
+    MAX_WARNING_DEDUP_KEYS
+  );
+
   constructor(scope: NanoConfig, alias?: string) {
     super(scope, NanoFlavour, alias);
   }
@@ -237,35 +243,83 @@ export class NanoAdapter extends CouchDBAdapter<
 
   /**
    * @description Creates database indexes for models
-   * @summary Generates and creates indexes in the Nano database based on the provided models
+   * @summary Generates indexes and views for the provided models and creates them in the Nano database. Duplicate generated fields are rejected by `generateIndexes` before any remote call. Existing indexes (a `result === "existing"` response, HTTP 409, or a conflict/exists error message) are skipped with a debug log instead of throwing `ConflictError`; other index and view failures are logged per declaration and the loop continues with the remaining declarations so one failure does not abort index setup.
    * @template M - Type extending Model
-   * @param models - Model constructors to create indexes for
-   * @return {Promise<void>} A promise that resolves when all indexes are created
+   * @param {...Constructor<M>} models - Model constructors to create indexes for
+   * @returns {Promise<void>} A promise that resolves after all index and view declarations have been attempted
+   * @throws {IndexError} When `generateIndexes` finds duplicate fields in a generated index
    * @mermaid
+   * %%{init: {"theme":"base","themeVariables":{"actorBkg":"#eef4ff","actorBorder":"#a9c4f5","actorTextColor":"#1f2937","activationBkgColor":"#eef4ff","activationBorderColor":"#a9c4f5","signalColor":"#1f2937","signalTextColor":"#1f2937"}}}%%
    * sequenceDiagram
-   *   participant A as NanoAdapter
-   *   participant G as generateIndexes
+   *   autonumber
+   *   participant Caller
+   *   participant Adapter as NanoAdapter
    *   participant DB as Nano Database
-   *   A->>G: generateIndexes(models)
-   *   G-->>A: indexes
-   *   loop For each index
-   *     A->>DB: createIndex(index)
-   *     DB-->>A: response
-   *     Note over A: Check if index already exists
-   *     alt Index exists
-   *       A-->>A: throw ConflictError
+   *
+   *   Caller->>Adapter: index(models)
+   *   activate Adapter
+   *   Adapter->>Adapter: generateIndexes(models)
+   *   loop Each generated index
+   *     Adapter->>DB: createIndex(index)
+   *     activate DB
+   *     alt created
+   *       DB-->>Adapter: response
+   *     else already exists
+   *       DB-->>Adapter: result "existing" or 409/conflict
+   *       Adapter->>Adapter: log debug and skip
+   *     else other failure
+   *       DB-->>Adapter: error
+   *       Adapter->>Adapter: log error and continue
    *     end
+   *     deactivate DB
    *   end
+   *   Adapter->>Adapter: generateViews(models)
+   *   loop Each generated view
+   *     Adapter->>DB: insert(view)
+   *     activate DB
+   *     alt created
+   *       DB-->>Adapter: response
+   *     else conflict
+   *       DB-->>Adapter: existing design document
+   *       Adapter->>Adapter: update existing view with its _rev
+   *       Adapter->>DB: insert(view with _rev)
+   *       DB-->>Adapter: response or logged error
+   *     else other failure
+   *       DB-->>Adapter: error
+   *       Adapter->>Adapter: log error and continue
+   *     end
+   *     deactivate DB
+   *   end
+   *   Adapter-->>Caller: resolved after all attempts
+   *   deactivate Adapter
    */
   protected override async index<M extends Model>(
     ...models: Constructor<M>[]
   ): Promise<void> {
+    const log = this.log.for(this.index);
     const indexes: CreateIndexRequest[] = generateIndexes(models);
     for (const index of indexes) {
-      const res = await this.client.createIndex(index);
-      const { result, id, name } = res;
-      if (result === "existing")
-        throw new ConflictError(`Index for table ${name} with id ${id}`);
+      const name = index.name ?? index.ddoc ?? "index";
+      try {
+        const res = await this.client.createIndex(index);
+        const result = (res as any)?.result;
+        if (result === "existing") {
+          log.debug(`Index ${name} already exists; skipping`);
+        }
+      } catch (e: any) {
+        const code = e?.statusCode ?? e?.status;
+        const message = String(e?.error ?? e?.message ?? "");
+        const normalized = message.toLowerCase();
+        if (
+          code === 409 ||
+          normalized.includes("exist") ||
+          normalized.includes("conflict")
+        ) {
+          log.debug(`Index ${name} already exists; skipping`);
+          continue;
+        }
+        log.error(`Failed to create index ${name}: ${message || e}`);
+      }
     }
 
     const views = generateViews(models);
@@ -274,13 +328,19 @@ export class NanoAdapter extends CouchDBAdapter<
         await this.client.insert(view as any);
       } catch (e: any) {
         if (e?.statusCode === 409 || e?.error === "conflict") {
-          const existing = await this.client.get(view._id);
-          await this.client.insert({
-            ...view,
-            _rev: existing._rev,
-          } as any);
+          try {
+            const existing = await this.client.get(view._id);
+            await this.client.insert({
+              ...view,
+              _rev: existing._rev,
+            } as any);
+          } catch (updateError: any) {
+            log.error(
+              `Failed to update view ${view._id}: ${updateError?.message ?? updateError}`
+            );
+          }
         } else {
-          throw e;
+          log.error(`Failed to create view ${view._id}: ${e?.message ?? e}`);
         }
       }
     }
@@ -317,18 +377,14 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>> {
-    let response: DocumentInsertResponse;
-    try {
-      response = await this.client.insert(model);
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-
-    if (!response.ok)
-      throw new InternalError(
-        `Failed to insert doc id: ${id} in table ${tableName}`
-      );
-    return this.assignMetadata(model, response.rev);
+    return this.persistDocument(
+      "insert",
+      tableName,
+      id,
+      model,
+      () => this.client.insert(model),
+      `${tableName}`
+    );
   }
 
   /**
@@ -365,26 +421,8 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>[]> {
-    let response: DocumentBulkResponse[];
-    try {
-      response = await this.client.bulk({ docs: models });
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-    if (!response.every((r) => !r.error)) {
-      const errors = response.reduce((accum: string[], el, i) => {
-        if (el.error)
-          accum.push(
-            `el ${i}: ${el.error}${el.reason ? ` - ${el.reason}` : ""}`
-          );
-        return accum;
-      }, []);
-      throw new InternalError(errors.join("\n"));
-    }
-
-    return this.assignMultipleMetadata(
-      models,
-      response.map((r) => r.rev as string)
+    return this.bulkPersistDocuments(models, () =>
+      this.client.bulk({ docs: models })
     );
   }
 
@@ -415,14 +453,7 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>> {
-    const _id = this.generateId(Model.tableName(tableName), id);
-    let record: DocumentGetResponse;
-    try {
-      record = await this.client.get(_id);
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-    return this.assignMetadata(record, record._rev);
+    return this.readDocument(tableName, id, (_id) => this.client.get(_id));
   }
 
   /**
@@ -473,47 +504,98 @@ export class NanoAdapter extends CouchDBAdapter<
 
   /**
    * @description Updates a document in the database
-   * @summary Updates an existing document in the Nano database with the provided data
+   * @summary Updates an existing document in the Nano database with the provided data. When the operation context
+   * carries a `CONDITIONAL_UPDATE_GUARD` and a global `fetch` is available, the method takes the guarded
+   * remote-HTTP strict conditional update path: it builds a Basic-auth database URL from the adapter configuration
+   * and delegates to `strictConditionalUpdate`, so the write uses a cluster quorum and a `202` response is confirmed
+   * by reading the stored `_rev` back. Without a guard, or when the remote HTTP transport is unavailable (local
+   * transports), it falls back to `client.insert(model)`. Both paths assign the returned revision to the model
+   * metadata.
+   * @template M - The model type being updated
    * @param {string} tableName - The name of the table/collection
    * @param {string | number} id - The document identifier
    * @param {Record<string, any>} model - The updated document data
    * @return {Promise<Record<string, any>>} A promise that resolves to the updated document with metadata
+   * @throws {ConflictError} If the guarded strict conditional update is rejected or superseded
+   * @throws {NotFoundError} If the guarded strict conditional update returns `404`
+   * @throws {InternalError} If the fallback `insert` response is not OK
    * @mermaid
+   * %%{init: {"theme":"base","themeVariables":{"actorBkg":"#eef4ff","actorBorder":"#a9c4f5","actorTextColor":"#1f2937","activationBkgColor":"#eef4ff","activationBorderColor":"#a9c4f5","signalColor":"#1f2937","signalTextColor":"#1f2937"}}}%%
    * sequenceDiagram
-   *   participant A as NanoAdapter
+   *   autonumber
+   *   participant Caller
+   *   participant Adapter as NanoAdapter
+   *   participant Transport as Remote HTTP
    *   participant DB as Nano Database
-   *   A->>DB: insert(model)
-   *   alt Success
-   *     DB-->>A: response with ok=true
-   *     A->>A: assignMetadata(model, response.rev)
-   *     A-->>A: return document with metadata
-   *   else Error
-   *     DB-->>A: error
-   *     A-->>A: throw parseError(e)
-   *   else Not OK
-   *     DB-->>A: response with ok=false
-   *     A-->>A: throw InternalError
+   *
+   *   Caller->>Adapter: update(tableName, id, model, ...args)
+   *   activate Adapter
+   *   Adapter->>Adapter: guard = conditionalUpdateGuard(...args)
+   *   alt guard present and global fetch available
+   *     Adapter->>Adapter: build Basic-auth database URL
+   *     Adapter->>Transport: strictConditionalUpdate(path, init)
+   *     activate Transport
+   *     Transport-->>Adapter: {rev} or throws ConflictError / NotFoundError / InternalError
+   *     deactivate Transport
+   *     Adapter->>Adapter: assignMetadata(model, rev)
+   *   else no guard or local transport
+   *     Adapter->>DB: client.insert(model)
+   *     activate DB
+   *     alt insert succeeds
+   *       DB-->>Adapter: response with ok=true
+   *       deactivate DB
+   *       Adapter->>Adapter: assignMetadata(model, response.rev)
+   *     else insert throws
+   *       DB-->>Adapter: error
+   *       deactivate DB
+   *       Adapter-->>Caller: throw parseError(e)
+   *     else response not OK
+   *       DB-->>Adapter: response with ok=false
+   *       deactivate DB
+   *       Adapter-->>Caller: throw InternalError
+   *     end
    *   end
+   *   Adapter-->>Caller: updated document with metadata
+   *   deactivate Adapter
    */
   override async update<M extends Model>(
     tableName: Constructor<M>,
     id: PrimaryKeyType,
     model: Record<string, any>,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>> {
-    let response: DocumentInsertResponse;
-    try {
-      response = await this.client.insert(model);
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-
-    if (!response.ok)
-      throw new InternalError(
-        `Failed to update doc id: ${id} in table ${tableName}`
+    const guard = this.conditionalUpdateGuard(...args);
+    const nativeFetch = (globalThis as any).fetch;
+    if (guard && typeof nativeFetch === "function") {
+      const { couchUser, couchPassword, host, dbName, protocol } = this.config;
+      const credentials = `${couchUser}:${couchPassword}`;
+      const BufferCtor = (globalThis as any).Buffer;
+      const encoded = BufferCtor
+        ? BufferCtor.from(credentials).toString("base64")
+        : (globalThis as any).btoa(credentials);
+      const base = `${protocol}://${host.replace(/\/$/, "")}/${encodeURIComponent(dbName)}/`;
+      const body = await this.strictConditionalUpdate(
+        model[CouchDBKeys.ID] as string,
+        model,
+        (path, init) =>
+          nativeFetch(`${base}${path}`, {
+            ...init,
+            headers: {
+              ...init.headers,
+              Authorization: `Basic ${encoded}`,
+            },
+          })
       );
-    return this.assignMetadata(model, response.rev);
+      return this.assignMetadata(model, body.rev);
+    }
+    return this.persistDocument(
+      "update",
+      tableName,
+      id,
+      model,
+      () => this.client.insert(model),
+      `${tableName}`
+    );
   }
 
   /**
@@ -531,26 +613,8 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>[]> {
-    let response: DocumentBulkResponse[];
-    try {
-      response = await this.client.bulk({ docs: models });
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-    if (!response.every((r) => !r.error)) {
-      const errors = response.reduce((accum: string[], el, i) => {
-        if (el.error)
-          accum.push(
-            `el ${i}: ${el.error}${el.reason ? ` - ${el.reason}` : ""}`
-          );
-        return accum;
-      }, []);
-      throw new InternalError(errors.join("\n"));
-    }
-
-    return this.assignMultipleMetadata(
-      models,
-      response.map((r) => r.rev as string)
+    return this.bulkPersistDocuments(models, () =>
+      this.client.bulk({ docs: models })
     );
   }
 
@@ -567,15 +631,12 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>> {
-    const _id = this.generateId(Model.tableName(tableName), id);
-    let record: DocumentGetResponse;
-    try {
-      record = await this.client.get(_id);
-      await this.client.destroy(_id, record._rev);
-    } catch (e: any) {
-      throw this.parseError(e);
-    }
-    return this.assignMetadata(record, record._rev);
+    return this.deleteDocument(
+      tableName,
+      id,
+      (_id) => this.client.get(_id),
+      (_id, rev) => this.client.destroy(_id, rev)
+    );
   }
 
   /**
@@ -626,11 +687,13 @@ export class NanoAdapter extends CouchDBAdapter<
 
   /**
    * @description Executes a raw Mango query against the database
-   * @summary Runs a Mango query using Nano's find API and optionally returns only the documents array
+   * @summary Waits for any pending index creation to settle, then runs a Mango query using Nano's find API and optionally returns only the documents array. When the server returns a warning, it is logged once per query shape (selector, sort, `use_index`, fields, limit, and skip) with an actionable hint to declare a matching `@index` or set `use_index` on the query.
    * @template R - The expected response or document array type
    * @param {MangoQuery} rawInput - The Mango query to execute
    * @param {boolean} [docsOnly=true] - Whether to return only the docs array or the full response
-   * @return {Promise<R>} A promise that resolves to the query result, shaped according to docsOnly
+   * @param {...ContextualArgs<Context<NanoFlags>>} args - Optional contextual arguments used to resolve the logger for warning output
+   * @returns {Promise<R>} A promise that resolves to the query result, shaped according to docsOnly
+   * @throws {Error} When the query fails and `parseError` maps the underlying error
    */
   override async raw<R>(
     rawInput: MangoQuery,
@@ -638,23 +701,25 @@ export class NanoAdapter extends CouchDBAdapter<
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<R> {
     try {
+      await this.settleIndexes();
       const response: MangoResponse<R> = await this.client.find(rawInput);
       if (response.warning) {
-        const { log } = this.logCtx(args, this.raw);
-        // Nano/CouchDB warnings here usually mean "no matching index found".
-        // Include the query details to make it actionable when it happens.
-        const details = {
-          warning: response.warning,
-          selector: rawInput?.selector,
-          sort: rawInput?.sort,
-          use_index: (rawInput as any)?.use_index,
-          fields: rawInput?.fields,
-          limit: rawInput?.limit,
-          skip: rawInput?.skip,
-        };
-        log.warn(
-          `${response.warning} query=${JSON.stringify(details, null, 2)}`
+        const { details, key } = buildRedactedMangoWarningDetails(
+          rawInput,
+          response.warning
         );
+        if (this._loggedWarnings.track(key)) {
+          const { log } = this.logCtx(args, this.raw);
+          log.warn(
+            `${response.warning} query=${safeJsonStringify(
+              {
+                ...details,
+                hint: "Declare a matching @index on the model or set use_index on this query.",
+              },
+              2
+            )}`
+          );
+        }
       }
       if (docsOnly) return response.docs as R;
       return response as R;

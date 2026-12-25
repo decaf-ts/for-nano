@@ -829,4 +829,55 @@ describe("Nano task engine integration", () => {
       )
     ).toBe(true);
   }, 90000);
+
+  it("persists non-empty logTail and LOG events with raw messages (no level/timestamp prefixes or duplicates)", async () => {
+    const toSubmit = new TaskBuilder()
+      .setClassification("nano-progress-task")
+      .setInput({ value: 2 })
+      .build();
+    const { task, tracker } = await engine.push(toSubmit, true);
+    await expect(tracker.resolve()).resolves.toBe(9);
+
+    const persisted = await taskRepo.read(task.id);
+    expect(persisted.status).toBe(TaskStatus.SUCCEEDED);
+    const logs = persisted.logTail ?? [];
+    expect(logs.length).toBeGreaterThan(0);
+    const expected = [
+      "nano-progress-task: before step 1",
+      "nano-progress-task: before step 2",
+      "nano-progress-task: finished",
+    ];
+    for (const msg of expected) {
+      expect(logs.filter((entry) => entry.msg === msg)).toHaveLength(1);
+    }
+    for (const entry of logs) {
+      expect(entry.step).toBeUndefined();
+      expect(entry.ts).toBeDefined();
+      expect(entry.msg).not.toMatch(/INFO|WARN|ERROR|DEBUG|\d{4}-\d{2}-\d{2}/);
+    }
+
+    const logEvents = eventsFor(task.id, TaskEventType.LOG);
+    expect(logEvents.length).toBeGreaterThan(0);
+    const payloadEntries = logEvents.flatMap((evt) => {
+      const payload: any = evt.payload;
+      if (typeof payload === "string") {
+        try {
+          return JSON.parse(payload) as any[];
+        } catch {
+          return [];
+        }
+      }
+      return (payload ?? []) as any[];
+    });
+    for (const msg of expected) {
+      expect(payloadEntries.filter((entry) => entry.msg === msg)).toHaveLength(1);
+    }
+    expect(
+      payloadEntries.every(
+        (entry) =>
+          typeof entry.msg === "string" &&
+          !/INFO|WARN|ERROR|DEBUG|\d{4}-\d{2}-\d{2}/.test(entry.msg)
+      )
+    ).toBe(true);
+  }, 60000);
 });
