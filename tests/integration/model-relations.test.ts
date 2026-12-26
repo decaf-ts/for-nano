@@ -15,7 +15,12 @@ import {
 } from "./models";
 import { Model } from "@decaf-ts/decorator-validation";
 import { NotFoundError } from "@decaf-ts/db-decorators";
-import { Condition, Sequence, SequenceModel } from "@decaf-ts/core";
+import {
+  Condition,
+  Sequence,
+  SequenceModel,
+  sequenceName,
+} from "@decaf-ts/core";
 import { CouchDBRepository } from "@decaf-ts/for-couchdb";
 import { NanoAdapter } from "../../src";
 import { NanoRepository } from "../../src";
@@ -171,7 +176,7 @@ describe(`Complex Database`, function () {
       let updated: TestAddressModel;
       it("Ensure no population when populate is disabled in a one-to-one relation", async () => {
         const sequenceModel = await adapter.Sequence({
-          name: Model.sequenceName(NoPopulateOnceModel, "pk"),
+          name: sequenceName(NoPopulateOnceModel, "pk"),
           type: Number,
           startWith: 0,
           incrementBy: 1,
@@ -179,7 +184,7 @@ describe(`Complex Database`, function () {
         });
 
         const sequenceCountry = await adapter.Sequence({
-          name: Model.sequenceName(TestDummyCountry, "pk"),
+          name: sequenceName(TestDummyCountry, "pk"),
           type: Number,
           startWith: 0,
           incrementBy: 1,

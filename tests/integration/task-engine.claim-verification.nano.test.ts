@@ -1,5 +1,4 @@
 import { it } from "@decaf-ts/for-testing";
-import { Model } from "@decaf-ts/decorator-validation";
 import { ConflictError } from "@decaf-ts/db-decorators";
 import { Logging } from "@decaf-ts/logging";
 import {
@@ -7,6 +6,7 @@ import {
   CONDITIONAL_UPDATE_GUARD,
   Context,
   Repo,
+  tableName,
   type ConditionalUpdateGuard,
 } from "@decaf-ts/core";
 import {
@@ -128,7 +128,7 @@ const waitForTaskVisible = async (
   const n = Array.isArray(members?.cluster_nodes)
     ? members.cluster_nodes.length
     : 1;
-  const docId = `${Model.tableName(TaskModel)}__${id}`;
+  const docId = `${tableName(TaskModel)}__${id}`;
   const url = `${resources.protocol}://${resources.host}/${encodeURIComponent(resources.dbName)}/${encodeURIComponent(docId)}?r=${n}`;
   await waitFor(async () => {
     const response = await fetch(url, {

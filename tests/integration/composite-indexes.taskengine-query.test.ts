@@ -11,6 +11,7 @@ import {
   index,
   OrderDirection,
   pk,
+  tableName,
 } from "@decaf-ts/core";
 import { TaskStatus } from "@decaf-ts/core/tasks";
 import { uses } from "@decaf-ts/decoration";
@@ -209,7 +210,7 @@ describe("@index composite properties on nano", () => {
       const selected = await adapter.raw<IndexedRunnableTask[]>(
         {
           selector: {
-            "??table": { $eq: Model.tableName(IndexedRunnableTask) },
+            "??table": { $eq: tableName(IndexedRunnableTask) },
             status: { $gte: "" },
             priority: { $gt: null },
             bucket: { $gt: null },
@@ -229,7 +230,7 @@ describe("@index composite properties on nano", () => {
 
       const explainQuery = {
         selector: {
-          "??table": { $eq: Model.tableName(IndexedRunnableTask) },
+          "??table": { $eq: tableName(IndexedRunnableTask) },
           status: { $gte: "" },
           priority: { $gt: null },
           bucket: { $gt: null },

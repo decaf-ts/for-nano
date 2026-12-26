@@ -12,10 +12,11 @@ import {
   PersistenceKeys,
   pk,
   table,
+  tableName,
   type ConditionalUpdateGuard,
 } from "@decaf-ts/core";
 import { CouchDBKeys } from "@decaf-ts/for-couchdb";
-import { Model, model } from "@decaf-ts/decorator-validation";
+import { model } from "@decaf-ts/decorator-validation";
 import { Logging } from "@decaf-ts/logging";
 import { NanoAdapter } from "../../src/adapter";
 
@@ -26,9 +27,9 @@ class NanoCrudModel extends BaseModel {
   id!: string;
 }
 
-const tableName = Model.tableName(NanoCrudModel);
+const modelTableName = tableName(NanoCrudModel);
 const qualifiedId = (id: string) =>
-  `${tableName}${CouchDBKeys.SEPARATOR}${id}`;
+  `${modelTableName}${CouchDBKeys.SEPARATOR}${id}`;
 const withRev = (model: Record<string, any>, rev: string) => {
   Object.defineProperty(model, PersistenceKeys.METADATA, { value: rev });
   return model;
