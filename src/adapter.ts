@@ -39,7 +39,6 @@ import {
   RelationsMetadata,
   Repository,
   UnsupportedError,
-  tableName as modelTableName,
 } from "@decaf-ts/core";
 import { NanoFlavour } from "./constants";
 import { NanoRepository } from "./NanoRepository";
@@ -488,7 +487,7 @@ export class NanoAdapter extends CouchDBAdapter<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>[]> {
-    const table = modelTableName(tableName);
+    const table = Model.tableName(tableName);
     const results = await this.client.fetch(
       { keys: ids.map((id) => this.generateId(table, id as any)) },
       {}
@@ -654,7 +653,7 @@ export class NanoAdapter extends CouchDBAdapter<
     ...args: ContextualArgs<Context<NanoFlags>>
   ): Promise<Record<string, any>[]> {
     const { log } = this.logCtx(args, this.deleteAll);
-    const table = modelTableName(tableName);
+    const table = Model.tableName(tableName);
     const keys = ids.map((id) => this.generateId(table, id as any));
     const results = await this.client.fetch({ keys }, { include_docs: true });
 
