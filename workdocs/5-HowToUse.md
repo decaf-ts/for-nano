@@ -82,6 +82,8 @@ const flags: NanoFlags = {
 
 Pass flags to repository calls when you need to override context, for example `repo.override(flags).create(model)`.
 
+`NanoFlags` also mirrors the CouchDB aggregate fallback flags: `aggregateFallback` (`"paged"` by default, or `"error"` to throw `QueryError` before any manual aggregate scan), `aggregateMaxDocs` (default `50000`; `0`, negative, or `Infinity` disables the guard), and `aggregatePageSize` (default `1000`). Nano inherits CouchDB view compilation and the bounded paginated Mango fallback through the shared `CouchDBStatement`: filtered aggregates and `groupBy` use server-side views where possible, and otherwise page with a deduplicated warning and `QueryError` guard instead of an unbounded full download. Pass them through `repo.override({ aggregateFallback: "error" })` or `adapter.Statement({ aggregateFallback: "error", aggregateMaxDocs: 10_000 })`.
+
 ## 3) CRUD: create and read
 
 CouchDB revisions are stored in `PersistenceKeys.METADATA` transparently.

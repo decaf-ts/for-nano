@@ -54,7 +54,7 @@ Core elements and their intents:
   - Enables consumers to use a familiar Repository API with CouchDB when paired with NanoAdapter.
 
 - Types and constants
-  - NanoFlags extends AdapterFlags with a required `user` object (`name`, optional `roles`) for consistent auth context propagation, plus optional `forceNamedIndexes`.
+  - NanoFlags extends AdapterFlags with a required `user` object (`name`, optional `roles`) for consistent auth context propagation, plus optional `forceNamedIndexes` and the mirrored aggregate fallback flags: `aggregateFallback` (`"paged"` | `"error"`, default `"paged"`), `aggregateMaxDocs` (default `50000`; `0`, negative, or `Infinity` disables the guard), and `aggregatePageSize` (default `1000`).
   - NanoConfig captures the connection shape: `couchUser`, `couchPassword`, `host`, `protocol` ("http" | "https"), and `dbName`.
   - NanoFlavour identifies this backend (`"nano"`) for selection in multi-backend setups.
   - VERSION exposes the package version string.
@@ -67,6 +67,7 @@ Design considerations:
 - Error translation reuses CouchDBAdapter.parseError; public static helpers (`connect`, `createDatabase`, `deleteDatabase`, `createUser`, `deleteUser`, `closeConnection`) manage server resources.
 - Testability: All core behaviors (CRUD, bulk, raw, admin helpers, dispatch) are covered by unit tests and written to be easily mocked.
 - Interop-first: Reuses shared types from @decaf-ts/for-couchdb (e.g., MangoQuery, CouchDBKeys) so that query building and index generation are consistent across CouchDB-based adapters.
+- Aggregation: Nano inherits CouchDB aggregate view compilation and the bounded paginated Mango fallback through the shared `CouchDBStatement`. Filtered scalar, distinct, and `avg` aggregates compile to view reducers when the filter maps to the view key; `groupBy` prefers eligible `@groupBy` views with `reduce: false` and otherwise uses the bounded fallback. Manual fallback emits a deduplicated warning and throws `QueryError` when `aggregateMaxDocs` is exceeded or when `aggregateFallback: "error"` is set, so no aggregate silently downloads an unbounded result set.
 
 
 
@@ -153,6 +154,8 @@ const flags: NanoFlags = {
 ```
 
 Pass flags to repository calls when you need to override context, for example `repo.override(flags).create(model)`.
+
+`NanoFlags` also mirrors the CouchDB aggregate fallback flags: `aggregateFallback` (`"paged"` by default, or `"error"` to throw `QueryError` before any manual aggregate scan), `aggregateMaxDocs` (default `50000`; `0`, negative, or `Infinity` disables the guard), and `aggregatePageSize` (default `1000`). Nano inherits CouchDB view compilation and the bounded paginated Mango fallback through the shared `CouchDBStatement`: filtered aggregates and `groupBy` use server-side views where possible, and otherwise page with a deduplicated warning and `QueryError` guard instead of an unbounded full download. Pass them through `repo.override({ aggregateFallback: "error" })` or `adapter.Statement({ aggregateFallback: "error", aggregateMaxDocs: 10_000 })`.
 
 ## 3) CRUD: create and read
 
