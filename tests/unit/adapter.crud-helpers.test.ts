@@ -202,6 +202,82 @@ describe("NanoAdapter CRUD delegation regressions", () => {
     );
   });
 
+  it("advertises conditional update support and rejects the CAS loser in concurrent guarded updates", async () => {
+    const insert = jest.fn();
+    const adapterA = makeAdapter({ insert });
+    const adapterB = makeAdapter({ insert });
+    expect(adapterA.supportsConditionalUpdate()).toBe(true);
+    let putCount = 0;
+    jest.spyOn(globalThis, "fetch").mockImplementation(async (url: any, init: any) => {
+      if (init.method === "GET") {
+        return {
+          status: 200,
+          json: async () => ({ cluster: { n: 3 } }),
+        } as any;
+      }
+      putCount += 1;
+      if (putCount === 1) {
+        return {
+          status: 201,
+          json: async () => ({ ok: true, rev: "2-winner" }),
+        } as any;
+      }
+      return {
+        status: 409,
+        json: async () => ({
+          error: "conflict",
+          reason: "Document update conflict.",
+        }),
+      } as any;
+    });
+
+    const guard = (() => true) as any;
+    const modelA: any = withRev(
+      { [CouchDBKeys.ID]: qualifiedId("1"), leaseOwner: "worker-a" },
+      "1-old"
+    );
+    const modelB: any = withRev(
+      { [CouchDBKeys.ID]: qualifiedId("1"), leaseOwner: "worker-b" },
+      "1-old"
+    );
+    const settled = await Promise.allSettled([
+      adapterA.update(NanoCrudModel, "1", modelA, guardedCtx(guard)),
+      adapterB.update(NanoCrudModel, "1", modelB, guardedCtx(guard)),
+    ]);
+    const fulfilled = settled.filter((r) => r.status === "fulfilled");
+    const rejected = settled.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected"
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(ConflictError);
+    expect(insert).not.toHaveBeenCalled();
+    expect(putCount).toBe(2);
+  });
+
+  it("falls back to insert when a guard is present but global fetch is unavailable", async () => {
+    const insert = jest.fn().mockResolvedValue({ ok: true, rev: "5-fallback" });
+    const adapter = makeAdapter({ insert });
+    const originalFetch = (globalThis as any).fetch;
+    (globalThis as any).fetch = undefined;
+    try {
+      const model: any = withRev(
+        { [CouchDBKeys.ID]: qualifiedId("1"), name: "fallback" },
+        "1-old"
+      );
+      const res = await adapter.update(
+        NanoCrudModel,
+        "1",
+        model,
+        guardedCtx((() => true) as any)
+      );
+      expect(insert).toHaveBeenCalledTimes(1);
+      expect((res as any)[PersistenceKeys.METADATA]).toBe("5-fallback");
+    } finally {
+      (globalThis as any).fetch = originalFetch;
+    }
+  });
+
   it("updateAll assigns metadata and aggregates bulk errors", async () => {
     const ok = makeAdapter({
       bulk: jest.fn().mockResolvedValue([
