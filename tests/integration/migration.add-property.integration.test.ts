@@ -12,6 +12,57 @@ import {
 
 const TEST_FLAVOUR = "nano-live-migration-add-property";
 const TABLE = "for_nano_migration_products";
+const DOC_ID = `${TABLE}__p-1`;
+const MAX_CONSISTENCY_ATTEMPTS = 20;
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function retryDelay(attempt: number) {
+  return Math.min(50 * (attempt + 1), 500);
+}
+
+async function updateMatchingDocs(
+  qr: any,
+  transform: (doc: any) => any
+): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt++) {
+    const all = await qr.list({ include_docs: true });
+    const docs = (all.rows || [])
+      .map((row: any) => row.doc)
+      .filter((doc: any) => doc && typeof doc._id === "string")
+      .filter((doc: any) => doc._id.startsWith(`${TABLE}__`))
+      .map((doc: any) => transform({ ...doc }));
+
+    if (docs.length) {
+      const results = await qr.bulk({ docs });
+      const failed = (results || []).filter((entry: any) => entry?.error);
+      if (!failed.length) return;
+      lastError = new Error(
+        `CouchDB bulk update did not converge: ${JSON.stringify(failed)}`
+      );
+    } else {
+      lastError = new Error("No documents visible for migration update");
+    }
+    await delay(retryDelay(attempt));
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Migration update did not converge");
+}
+
+async function readMigratedDoc(qr: any): Promise<any> {
+  let document: any;
+  for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt++) {
+    document = await qr.get(DOC_ID);
+    if (document?.category === "dairy" && document?.legacy === undefined)
+      return document;
+    await delay(retryDelay(attempt));
+  }
+  return document;
+}
 
 @migration("1.1.0-for-nano-live-add-category", "1.1.0", TEST_FLAVOUR)
 class AddCategoryMigration extends AbsMigration<any> {
@@ -28,17 +79,10 @@ class AddCategoryMigration extends AbsMigration<any> {
   }
 
   async migrate(qr: any): Promise<void> {
-    const all = await qr.list({ include_docs: true });
-    const docs = (all.rows || [])
-      .map((row: any) => row.doc)
-      .filter((doc: any) => doc && typeof doc._id === "string")
-      .filter((doc: any) => doc._id.startsWith(`${TABLE}__`))
-      .map((doc: any) => ({
-        ...doc,
-        category: doc.category || "dairy",
-      }));
-
-    if (docs.length) await qr.bulk({ docs });
+    await updateMatchingDocs(qr, (doc) => ({
+      ...doc,
+      category: doc.category || "dairy",
+    }));
   }
 }
 
@@ -57,18 +101,11 @@ class RemoveLegacyMigration extends AbsMigration<any> {
   }
 
   async migrate(qr: any): Promise<void> {
-    const all = await qr.list({ include_docs: true });
-    const docs = (all.rows || [])
-      .map((row: any) => row.doc)
-      .filter((doc: any) => doc && typeof doc._id === "string")
-      .filter((doc: any) => doc._id.startsWith(`${TABLE}__`))
-      .map((doc: any) => {
-        const clone = { ...doc };
-        delete clone.legacy;
-        return clone;
-      });
-
-    if (docs.length) await qr.bulk({ docs });
+    await updateMatchingDocs(qr, (doc) => {
+      const clone = { ...doc };
+      delete clone.legacy;
+      return clone;
+    });
   }
 }
 
@@ -100,7 +137,7 @@ describe("for-nano migration property add/delete flow", () => {
       await adapter.client.bulk({
         docs: [
           {
-            _id: `${TABLE}__p-1`,
+            _id: DOC_ID,
             id: "p-1",
             name: "milk",
             legacy: "yes",
@@ -120,7 +157,7 @@ describe("for-nano migration property add/delete flow", () => {
         },
       } as any);
 
-      const migrated = await adapter.client.get(`${TABLE}__p-1`);
+      const migrated = await readMigratedDoc(adapter.client);
 
       expect((migrated as any).category).toBe("dairy");
       expect((migrated as any).legacy).toBeUndefined();
