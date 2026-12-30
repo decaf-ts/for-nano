@@ -6,6 +6,8 @@ import { NanoAdapter } from "../../src";
 import {
   cleanupNanoTestResources,
   createNanoTestResources,
+  readNanoDocumentWhen,
+  updateNanoMatchingDocs,
 } from "../helpers/nano";
 
 const NANO_FLAVOUR = "nano-live-multi";
@@ -42,16 +44,10 @@ class NanoMigrationHop101 extends AbsMigration<any> {
     return;
   }
   async migrate(qr: any): Promise<void> {
-    const all = await qr.list({ include_docs: true });
-    const docs = (all.rows || [])
-      .map((row: any) => row.doc)
-      .filter((doc: any) => doc && typeof doc._id === "string")
-      .filter((doc: any) => doc._id.startsWith(`${NANO_TABLE}__`))
-      .map((doc: any) => ({
-        ...doc,
-        category: doc.category || "dairy",
-      }));
-    if (docs.length) await qr.bulk({ docs });
+    await updateNanoMatchingDocs(qr, `${NANO_TABLE}__`, (doc) => ({
+      ...doc,
+      category: doc.category || "dairy",
+    }));
   }
 }
 
@@ -67,16 +63,10 @@ class NanoMigrationHop102 extends AbsMigration<any> {
     return;
   }
   async migrate(qr: any): Promise<void> {
-    const all = await qr.list({ include_docs: true });
-    const docs = (all.rows || [])
-      .map((row: any) => row.doc)
-      .filter((doc: any) => doc && typeof doc._id === "string")
-      .filter((doc: any) => doc._id.startsWith(`${NANO_TABLE}__`))
-      .map((doc: any) => ({
-        ...doc,
-        stage: doc.stage || "stable",
-      }));
-    if (docs.length) await qr.bulk({ docs });
+    await updateNanoMatchingDocs(qr, `${NANO_TABLE}__`, (doc) => ({
+      ...doc,
+      stage: doc.stage || "stable",
+    }));
   }
 }
 
@@ -205,7 +195,11 @@ describe("for-nano live multi-adapter migration", () => {
         } as any
       );
 
-      const nanoDoc = await nano.client.get(`${NANO_TABLE}__p-1`);
+      const nanoDoc = await readNanoDocumentWhen(
+        nano.client,
+        `${NANO_TABLE}__p-1`,
+        (doc) => doc?.category === "dairy" && doc?.stage === "stable"
+      );
       expect((nanoDoc as any).category).toBe("dairy");
       expect((nanoDoc as any).stage).toBe("stable");
 
